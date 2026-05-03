@@ -1,0 +1,194 @@
+// Benchmark.cpp -- measure insert / lookup / range-scan throughput.
+
+#include "Benchmark.h"
+
+#include "AdaptiveBTree.h"
+#include "BaselineBTree.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <random>
+#include <string>
+#include <vector>
+
+namespace adb {
+
+namespace {
+
+using clk = std::chrono::steady_clock;
+
+double secondsBetween(clk::time_point a, clk::time_point b) {
+    return std::chrono::duration<double>(b - a).count();
+}
+
+// Volatile sink to defeat dead-code elimination.
+volatile uint64_t g_sink = 0;
+
+struct Result {
+    std::string tree, op, dataset;
+    size_t      num_keys = 0;
+    double      ops_per_second = 0.0;
+    size_t      tree_height = 0;
+    uint64_t    checksum = 0;
+};
+
+void printHeader() {
+    std::printf("Tree,Operation,Dataset,NumKeys,OpsPerSecond,TreeHeight,Checksum\n");
+}
+
+void printRow(const Result& r) {
+    std::printf("%s,%s,%s,%zu,%.0f,%zu,%llu\n",
+        r.tree.c_str(), r.op.c_str(), r.dataset.c_str(),
+        r.num_keys, r.ops_per_second, r.tree_height,
+        static_cast<unsigned long long>(r.checksum));
+    std::fflush(stdout);
+}
+
+template <typename Tree>
+Result benchInsert(const std::string& tree_name, const char* dataset_name,
+                   const std::vector<std::string>& keys, Tree& tree) {
+    auto t0 = clk::now();
+    for (size_t i = 0; i < keys.size(); ++i) {
+        tree.insert(keys[i], static_cast<uint64_t>(i + 1));
+    }
+    auto t1 = clk::now();
+    double s = secondsBetween(t0, t1);
+    Result r;
+    r.tree = tree_name; r.op = "Insert"; r.dataset = dataset_name;
+    r.num_keys = keys.size();
+    r.ops_per_second = (s > 0) ? keys.size() / s : 0.0;
+    r.tree_height = tree.height();
+    r.checksum = tree.size();
+    return r;
+}
+
+template <typename Tree>
+Result benchPointLookup(const std::string& tree_name, const char* dataset_name,
+                        const std::vector<std::string>& keys,
+                        const std::vector<uint32_t>& probe,
+                        const Tree& tree) {
+    uint64_t acc = 0;
+    auto t0 = clk::now();
+    for (uint32_t idx : probe) {
+        uint64_t v = 0;
+        if (tree.pointLookup(keys[idx], v)) {
+            acc += v;
+        }
+    }
+    auto t1 = clk::now();
+    g_sink = acc; // prevent DCE
+    double s = secondsBetween(t0, t1);
+    Result r;
+    r.tree = tree_name; r.op = "PointLookup"; r.dataset = dataset_name;
+    r.num_keys = keys.size();
+    r.ops_per_second = (s > 0) ? probe.size() / s : 0.0;
+    r.tree_height = tree.height();
+    r.checksum = acc;
+    return r;
+}
+
+template <typename Tree>
+Result benchRangeScan(const std::string& tree_name, const char* dataset_name,
+                      const std::vector<std::string>& keys,
+                      const std::vector<uint32_t>& probe,
+                      size_t range_count,
+                      const Tree& tree) {
+    uint64_t acc = 0;
+    size_t total_scanned = 0;
+    auto t0 = clk::now();
+    for (uint32_t idx : probe) {
+        auto pairs = tree.rangeScan(keys[idx], range_count);
+        for (auto& p : pairs) acc += p.second;
+        total_scanned += pairs.size();
+    }
+    auto t1 = clk::now();
+    g_sink = acc;
+    double s = secondsBetween(t0, t1);
+    Result r;
+    r.tree = tree_name; r.op = "RangeScan"; r.dataset = dataset_name;
+    r.num_keys = keys.size();
+    // ops/sec measured per range-scan call (not per scanned tuple)
+    r.ops_per_second = (s > 0) ? probe.size() / s : 0.0;
+    r.tree_height = tree.height();
+    r.checksum = acc + total_scanned;
+    return r;
+}
+
+} // namespace
+
+int runBenchmarks(const BenchConfig& cfg) {
+    printHeader();
+
+    Dataset datasets[] = {Dataset::Integers, Dataset::URLs, Dataset::Wikipedia};
+
+    struct Pair { Result a, b; };
+    std::vector<Pair> all_pairs;
+
+    for (Dataset d : datasets) {
+        const char* dname = datasetName(d);
+        std::vector<std::string> keys = generateKeys(d, cfg.num_keys, cfg.seed);
+
+        // Pre-randomize a probe order.
+        std::mt19937_64 rng(cfg.seed ^ 0x9E3779B97F4A7C15ULL);
+        size_t lookups = cfg.lookup_ops ? cfg.lookup_ops : keys.size();
+        std::vector<uint32_t> probe(lookups);
+        std::uniform_int_distribution<uint32_t> dist(0,
+            static_cast<uint32_t>(keys.size() - 1));
+        for (auto& p : probe) p = dist(rng);
+
+        // Range probes use a smaller count so total work doesn't explode.
+        size_t range_probes = std::min<size_t>(lookups, 10000);
+        std::vector<uint32_t> rprobe(range_probes);
+        for (auto& p : rprobe) p = dist(rng);
+
+        // -------- AdaptiveBTree --------
+        Result a_ins, a_get, a_scan;
+        if (cfg.run_adaptive) {
+            AdaptiveBTree at;
+            a_ins = benchInsert("AdaptiveBTree", dname, keys, at);
+            printRow(a_ins);
+            a_get = benchPointLookup("AdaptiveBTree", dname, keys, probe, at);
+            printRow(a_get);
+            a_scan = benchRangeScan("AdaptiveBTree", dname, keys, rprobe,
+                                    cfg.range_count, at);
+            printRow(a_scan);
+        }
+
+        // -------- BaselineBTree --------
+        Result b_ins, b_get, b_scan;
+        if (cfg.run_baseline) {
+            BaselineBTree bt;
+            b_ins = benchInsert("BaselineBTree", dname, keys, bt);
+            printRow(b_ins);
+            b_get = benchPointLookup("BaselineBTree", dname, keys, probe, bt);
+            printRow(b_get);
+            b_scan = benchRangeScan("BaselineBTree", dname, keys, rprobe,
+                                    cfg.range_count, bt);
+            printRow(b_scan);
+        }
+
+        if (cfg.run_adaptive && cfg.run_baseline) {
+            all_pairs.push_back({a_ins,  b_ins});
+            all_pairs.push_back({a_get,  b_get});
+            all_pairs.push_back({a_scan, b_scan});
+        }
+    }
+
+    // Speedup summary.
+    if (!all_pairs.empty()) {
+        std::printf("\n# Speedup summary (Adaptive / Baseline)\n");
+        std::printf("Dataset,Operation,Adaptive,Baseline,Speedup\n");
+        for (auto& p : all_pairs) {
+            double sp = (p.b.ops_per_second > 0)
+                ? p.a.ops_per_second / p.b.ops_per_second : 0.0;
+            std::printf("%s,%s,%.0f,%.0f,%.2fx\n",
+                p.a.dataset.c_str(), p.a.op.c_str(),
+                p.a.ops_per_second, p.b.ops_per_second, sp);
+        }
+        std::fflush(stdout);
+    }
+    return 0;
+}
+
+} // namespace adb
