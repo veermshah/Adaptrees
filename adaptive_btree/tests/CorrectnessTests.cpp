@@ -165,6 +165,16 @@ void test_ascending_inserts_tail_path() {
         CHECK(pairs[i].first == buf);
         CHECK(pairs[i].second == i + 1);
     }
+    // Every key must still be reachable.  Ascending inserts force prefix
+    // relaxation on nearly full leaves, which previously dropped keys.
+    for (size_t i = 1; i <= N; ++i) {
+        char buf[16];
+        std::snprintf(buf, sizeof(buf), "%010zu", i);
+        uint64_t v = 0;
+        CHECK(t.pointLookup(buf, v));
+        CHECK(v == i);
+    }
+    CHECK(t.rangeScan("0000000000", N + 10).size() == N);
     std::printf("[ok] ascending inserts (tail-insert path) preserve order\n");
 }
 

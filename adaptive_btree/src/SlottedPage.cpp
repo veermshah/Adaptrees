@@ -416,25 +416,30 @@ bool SlottedPage::relaxPrefixTo(std::string_view new_prefix) {
         payloads.push_back(slots()[i].payload);
     }
 
+    // Pre-flight size check: slots + suffixes must fit.  This must run
+    // before the page is reinitialized, otherwise a failed relax would
+    // leave the page empty and silently drop its keys.
+    size_t need = keys.size() * kSlotSize;
+    for (auto& k : keys) need += (k.size() - new_prefix.size());
+    if (need > kPageSize - kSlotsStart) return false;
+
+    // new_prefix aliases this page's buffer; copy it before reinitializing.
+    std::string np(new_prefix);
+
     uint8_t  lvl  = h.level;
     bool     leaf = h.is_leaf != 0;
     uint32_t next = h.next_leaf;
     uint32_t lc   = h.leftmost_child;
 
     if (leaf) initLeaf(lvl); else initInternal(lvl);
-    setPrefix(new_prefix);
+    setPrefix(np);
     header().next_leaf = next;
     header().leftmost_child = lc;
-
-    // Pre-flight size check: slots + suffixes must fit.
-    size_t need = keys.size() * kSlotSize;
-    for (auto& k : keys) need += (k.size() - new_prefix.size());
-    if (need > kPageSize - kSlotsStart) return false;
 
     Slot* sl = slots();
     for (size_t i = 0; i < keys.size(); ++i) {
         std::string_view suf(keys[i]);
-        suf.remove_prefix(new_prefix.size());
+        suf.remove_prefix(np.size());
         uint16_t off = writePayload(
             reinterpret_cast<const uint8_t*>(suf.data()),
             static_cast<uint16_t>(suf.size()));
