@@ -1,0 +1,10 @@
+Dataset,Operation,Adaptive,Baseline,Speedup
+Integers,Insert,17333413,13014817,1.33
+Integers,PointLookup,3000335,2419859,1.24
+Integers,RangeScan,866057,1235000,0.70
+URLs,Insert,2524810,1432891,1.76
+URLs,PointLookup,2151996,1380737,1.56
+URLs,RangeScan,331789,273957,1.21
+Wikipedia,Insert,2908191,1422738,2.04
+Wikipedia,PointLookup,2131386,1360697,1.57
+Wikipedia,RangeScan,333866,246475,1.35

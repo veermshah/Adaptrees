@@ -1,0 +1,11 @@
+build/
+adaptive_btree/build/
+cmake-build-*/
+*.exe
+*.o
+*.a
+.DS_Store
+.vscode/
+.idea/
+__pycache__/
+.venv/
