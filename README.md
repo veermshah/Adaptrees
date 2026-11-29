@@ -1,5 +1,7 @@
 # Adaptive B-Trees for Variable-Length Keys
 
+[![CI](https://github.com/veermshah/Adaptrees/actions/workflows/ci.yml/badge.svg)](https://github.com/veermshah/Adaptrees/actions/workflows/ci.yml)
+
 A C++20 B+Tree with 4 KB slotted pages, static prefix truncation, 4-byte key
 heads and hint arrays, benchmarked against a textbook B+Tree on integer, URL
 and Wikipedia-title keys. At 1M keys it is **1.3–2.0x faster on inserts** and
@@ -91,24 +93,26 @@ cmake .. -DCMAKE_BUILD_TYPE=Debug
 cmake --build . -j
 ```
 
-If CMake is not available, you can build directly with `g++` (C++17 minimum,
-GCC 7+ / Clang 5+ / MSVC 2017+):
+The CMake build compiles as C++20 (`CMAKE_CXX_STANDARD 20` in
+`CMakeLists.txt`). If CMake is not available, you can build directly with `g++`
+using the same standard:
 
 ```sh
 mkdir -p build
-g++ -std=c++17 -O3 -DNDEBUG -Iinclude \
+g++ -std=c++20 -O3 -DNDEBUG -Iinclude \
     src/SlottedPage.cpp src/AdaptiveBTree.cpp src/BaselineBTree.cpp \
     src/DatasetGenerator.cpp src/Benchmark.cpp src/main.cpp \
     -o build/adaptive_btree
-g++ -std=c++17 -O3 -DNDEBUG -Iinclude \
+g++ -std=c++20 -O3 -DNDEBUG -Iinclude \
     src/SlottedPage.cpp src/AdaptiveBTree.cpp src/BaselineBTree.cpp \
     src/DatasetGenerator.cpp src/Benchmark.cpp tests/CorrectnessTests.cpp \
     -o build/correctness_tests
 ```
 
-A small `include/Compat.h` shim makes the project also build on older
-toolchains that ship `<experimental/string_view>` instead of `<string_view>`
-(e.g., MinGW GCC 6.x with `-std=c++1z`).
+The code itself only uses C++17 features, so `-std=c++17` also works. A small
+`include/Compat.h` shim lets it build on older toolchains that ship
+`<experimental/string_view>` instead of `<string_view>` (e.g., MinGW GCC 6.x
+with `-std=c++1z`).
 
 Targets:
 
