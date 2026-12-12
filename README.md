@@ -2,6 +2,14 @@
 
 [![CI](https://github.com/veermshah/Adaptrees/actions/workflows/ci.yml/badge.svg)](https://github.com/veermshah/Adaptrees/actions/workflows/ci.yml)
 
+C++20 adaptive B+Tree for variable-length keys using 4 KB slotted pages, static prefix truncation, 4-byte key heads, and hint arrays.
+
+![Inserts and point lookups vs textbook B+tree at 1M keys](docs/media/benchmark-1m.png)
+
+**Up to 2.04x faster inserts and 1.57x faster point lookups than a textbook B+tree on 1M keys (range scans on integer keys are slower).**
+
+[Write-up](https://veermickey.com/projects/adaptrees/)
+
 A C++20 B+Tree with 4 KB slotted pages, static prefix truncation, 4-byte key
 heads and hint arrays, benchmarked against a textbook B+Tree on integer, URL
 and Wikipedia-title keys. At 1M keys it is **1.3–2.0x faster on inserts** and
