@@ -25,4 +25,8 @@ struct BenchConfig {
 // and prints a CSV table to stdout.  Returns 0 on success.
 int runBenchmarks(const BenchConfig& cfg);
 
+// Prints why the numbers differ instead of how fast they are: heap bytes per
+// tree and comparisons per point lookup.  Returns 0 on success.
+int runExplain(const BenchConfig& cfg);
+
 } // namespace adb

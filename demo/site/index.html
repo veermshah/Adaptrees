@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Adaptrees: a database index that writes shared text once</title>
+<meta name="description" content="A C++ B+tree for long keys like URLs and titles. Watch it cut repeated text out of a page, race it against a textbook B+tree in your browser, and see where it loses.">
+<meta property="og:title" content="Adaptrees: a database index that writes shared text once">
+<meta property="og:description" content="A C++ B+tree for long keys, running in your browser next to a textbook one.">
+<meta name="theme-color" content="#edf0ec">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/besley.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <a class="name" href="#main">Adaptrees</a>
+  <nav aria-label="Links">
+    <a href="https://www.veermshah.com/projects/adaptrees/">Write-up</a>
+    <a href="https://github.com/veermshah/Adaptrees">Code</a>
+  </nav>
+</header>
+
+<main id="main">
+  <section class="hero" aria-labelledby="h1">
+    <div class="pitch">
+      <h1 id="h1">A database index that doesn’t repeat itself.</h1>
+      <div>
+        <p>A database finds a row through an index: sorted pages of keys, like drawers in a card catalogue. Keys in one drawer usually start the same way. Adaptrees writes that shared start once, on the label.</p>
+        <p class="proof">With a million article titles, it files keys 2.04× faster than a textbook B+tree and finds them 1.57× faster.</p>
+      </div>
+    </div>
+
+    <fieldset class="picker" id="picker">
+      <legend>Fill the drawers with</legend>
+      <label><input type="radio" name="set" value="2" checked><span>Article titles</span></label>
+      <label><input type="radio" name="set" value="1"><span>URLs</span></label>
+      <label><input type="radio" name="set" value="0"><span>Numbers</span></label>
+      <label><input type="radio" name="set" value="own"><span>Your own</span></label>
+    </fieldset>
+
+    <form class="own" id="own" hidden>
+      <label for="own-text">One key per line: URLs, file paths, product names. A few hundred lines or more works best. They stay in this tab.</label>
+      <textarea id="own-text" rows="6" spellcheck="false" autocomplete="off"></textarea>
+      <div class="row">
+        <button class="btn" type="submit">File these keys</button>
+        <button class="btn plain" type="button" id="own-sample">Use sample file paths</button>
+        <p id="own-msg" role="status"></p>
+      </div>
+    </form>
+
+    <div class="drawers" id="drawers">
+      <article class="drawer" aria-labelledby="d-old">
+        <h2 id="d-old">Textbook B+tree</h2>
+        <ol class="cards" id="cards-old"></ol>
+        <div class="front"><div class="plate"><span class="blank">no shared text kept</span></div><i class="pull"></i></div>
+        <p class="tally" id="tally-old"></p>
+      </article>
+      <article class="drawer" aria-labelledby="d-new">
+        <h2 id="d-new">Adaptrees</h2>
+        <ol class="cards" id="cards-new"></ol>
+        <div class="front"><div class="plate"><span id="plate"></span></div><i class="pull"></i></div>
+        <p class="tally" id="tally-new"></p>
+      </article>
+    </div>
+    <div class="row under">
+      <p id="drawer-note"></p>
+      <button class="btn plain" type="button" id="cut">Cut again</button>
+      <button class="btn plain" type="button" id="other">Open another drawer</button>
+    </div>
+  </section>
+
+  <section aria-labelledby="h-race" class="race">
+    <div class="head">
+      <h2 id="h-race">Race them on your machine</h2>
+      <p>Both trees are the project’s C++ code compiled to WebAssembly. They get the same <span id="race-what">250,000 article titles</span> and take turns, three rounds each. The bars replay the median times slowly enough to see. Short numbers are the hard case for Adaptrees, so try those too.</p>
+      <button class="btn" type="button" id="go">Start the race</button>
+      <p id="race-msg" role="status"></p>
+    </div>
+    <div class="lanes" id="lanes"></div>
+  </section>
+
+  <section aria-labelledby="h-find" class="find">
+    <div class="head">
+      <h2 id="h-find">Follow one lookup</h2>
+      <p>Each entry keeps its first four characters as a number. If that settles a comparison, the key itself is never read. Neighbours that share those four too still need a closer look, which is common with article titles and rarer with URLs.</p>
+      <form id="find" class="row">
+        <label for="key" class="sr">Key to find</label>
+        <input id="key" type="text" maxlength="1000" spellcheck="false" autocomplete="off" autocapitalize="off">
+        <button class="btn" type="submit">Find it</button>
+        <button class="btn plain" type="button" id="random">Random key</button>
+      </form>
+    </div>
+    <p class="verdict" id="verdict" role="status"></p>
+    <ol class="path" id="path"></ol>
+    <p class="key-to-marks"><span class="mark num"></span> settled by the number <span class="mark txt"></span> had to read key text <span class="mark win"></span> range left after the hints</p>
+  </section>
+
+  <section aria-labelledby="h-page" class="xray">
+    <div class="head">
+      <h2 id="h-page">All 4,096 bytes of that page</h2>
+      <p>Every page is one fixed 4 KB block, the size databases move to and from disk. This is the last page of the lookup above, one square per byte.</p>
+      <div class="legend" id="legend"></div>
+    </div>
+    <canvas id="bytes" width="768" height="768" role="img" aria-label="Map of the bytes in one page"></canvas>
+  </section>
+
+  <section aria-labelledby="h-results" class="results">
+    <div class="head">
+      <h2 id="h-results">Measured natively, with a million keys</h2>
+      <p>Median of five runs on an Apple M5 Pro, in million operations per second. “Read 100” walks 100 keys in order. It loses on short numbers: the scan glues each key back together, and for a ten-character key that costs more than it saves. A newer scan that skips the gluing is in the code; it isn’t in this table.</p>
+      <p>On a separate Linux machine, the million-title index took 36 MB of memory. The textbook tree took 120 MB.</p>
+    </div>
+    <div class="scroll" tabindex="0" role="region" aria-label="Benchmark results">
+      <table>
+        <thead><tr><th scope="col">Keys</th><th scope="col">Operation</th><th scope="col">Adaptrees</th><th scope="col">Textbook</th><th scope="col">Speed</th></tr></thead>
+        <tbody>
+          <tr><th scope="rowgroup" rowspan="3">Article titles</th><td>Insert</td><td>2.91</td><td>1.42</td><td>2.04×</td></tr>
+          <tr><td>Look up</td><td>2.13</td><td>1.36</td><td>1.57×</td></tr>
+          <tr><td>Read 100</td><td>0.33</td><td>0.25</td><td>1.35×</td></tr>
+          <tr><th scope="rowgroup" rowspan="3">URLs</th><td>Insert</td><td>2.52</td><td>1.43</td><td>1.76×</td></tr>
+          <tr><td>Look up</td><td>2.15</td><td>1.38</td><td>1.56×</td></tr>
+          <tr><td>Read 100</td><td>0.33</td><td>0.27</td><td>1.21×</td></tr>
+          <tr><th scope="rowgroup" rowspan="3">Numbers</th><td>Insert</td><td>17.33</td><td>13.01</td><td>1.33×</td></tr>
+          <tr><td>Look up</td><td>3.00</td><td>2.42</td><td>1.24×</td></tr>
+          <tr class="loss"><td>Read 100</td><td>0.87</td><td>1.24</td><td>0.70×</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="limits">
+      <h3>What it doesn’t do</h3>
+      <p>No delete, no writing to disk and no concurrent access. The keys are generated, and the opponent is a plain textbook B+tree, not a commercial database.</p>
+      <h3>Run it yourself</h3>
+      <pre><code>git clone https://github.com/veermshah/Adaptrees
+cd Adaptrees/adaptive_btree
+cmake -B build &amp;&amp; cmake --build build
+./build/adaptive_btree --num-keys 1000000</code></pre>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <p>Built by <a href="https://www.veermshah.com">Veer Shah</a> for CS 6360, Database Design. The page layout follows Marcus Müller, Lawrence Benson and Viktor Leis, “B-Trees Are Back: Engineering Fast and Pageable Node Layouts”, SIGMOD 2025.</p>
+</footer>
+<noscript>This page runs the C++ code in your browser, so it needs JavaScript.</noscript>
+<script type="module" src="main.js"></script>
+</body>
+</html>
