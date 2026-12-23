@@ -80,7 +80,7 @@ textarea, input[type=text] { font: 1.05rem/1.5 var(--type); color: var(--ink); b
 .plate .blank { color: var(--soft); }
 .pull { width: 58px; height: 22px; margin-top: 9px; background: linear-gradient(#e6c878, #b48a37); border-radius: 4px 4px 28px 28px; box-shadow: 0 3px 4px rgb(40 20 0 / .45); }
 .tally { margin-top: .9rem; }
-.tally b { font: 700 1.55rem var(--display); font-variant-numeric: tabular-nums; margin-right: .25rem; }
+.tally b { font: 700 1.55rem var(--display); margin-right: .25rem; }
 .proof { font: 600 1.15rem/1.4 var(--display); margin-top: 1rem; }
 .under { margin-top: 1.25rem; }
 .under p { flex: 1 1 22rem; color: var(--soft); }
