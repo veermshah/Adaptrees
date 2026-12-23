@@ -28,6 +28,7 @@
 #include <cstring>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace adb {
 
@@ -54,6 +55,12 @@ constexpr size_t kHeaderSize = sizeof(PageHeader);
 constexpr size_t kSlotSize   = 16;
 constexpr size_t kSlotsStart = kHeaderSize + kMaxPrefix;
 
+// Bytes a page has for slots and suffixes, and the longest key it accepts.
+// Capping an entry at a third of a page guarantees that a split always leaves
+// room for the key that caused it.
+constexpr size_t kPageCapacity = kPageSize - kSlotsStart;
+constexpr size_t kMaxKeySize   = kPageCapacity / 3 - kSlotSize;
+
 #pragma pack(push, 1)
 struct Slot {
     uint16_t offset;   // suffix offset within the page buffer
@@ -70,6 +77,23 @@ static_assert(sizeof(Slot) == kSlotSize, "Slot must be 16 bytes");
 // for keys with at least four suffix bytes; for shorter keys we fall back
 // to a full string compare.
 uint32_t makeHead(std::string_view suffix);
+
+// What one in-node search did.  Filled only by the traced lowerBound overload,
+// which the demo and the tests use; normal lookups record nothing.
+struct SearchTrace {
+    struct Probe {
+        uint16_t slot;
+        int      cmp;          // sign of (slot key - search key)
+        bool     read_suffix;  // heads tied, so the key bytes were compared
+        uint16_t bytes;        // suffix bytes available to that comparison
+    };
+    bool     prefix_miss = false;  // settled by the node prefix alone
+    uint16_t window_lo   = 0;      // slot range left after the hints
+    uint16_t window_hi   = 0;
+    uint16_t pos         = 0;
+    bool     exact       = false;
+    std::vector<Probe> probes;
+};
 
 class SlottedPage {
 public:
@@ -104,6 +128,16 @@ public:
     // slot whose full key is >= search_key.  The full search key (NOT yet
     // prefix-stripped) is passed in.
     std::pair<uint16_t, bool> lowerBound(std::string_view search_key) const;
+    std::pair<uint16_t, bool> lowerBound(std::string_view search_key,
+                                         SearchTrace& trace) const;
+
+    // True if `key` starts with this node's prefix.
+    bool sharesPrefix(std::string_view key) const;
+
+    // For a full page and a `key` outside its prefix: would the half that
+    // receives `key` still fit once its prefix is shortened?  If not, the key
+    // needs a page of its own.
+    bool halfFitsAfterRelax(std::string_view key) const;
 
     // Insert (key, value) into a leaf.  Returns false if it does not fit.
     // If the key already exists, updates the value in place and returns true.
@@ -119,8 +153,10 @@ public:
     // the promoted key for internals) is returned.  For internals,
     // `promoted_child_out` receives the child index that should become the
     // new right node's leftmost child (and is removed from this page).
-    std::string splitLeaf(SlottedPage& right);
-    std::string splitInternal(SlottedPage& right, uint32_t& promoted_child_out);
+    // `incoming` is the size of the entry that will be inserted next.
+    std::string splitLeaf(SlottedPage& right, size_t incoming);
+    std::string splitInternal(SlottedPage& right, uint32_t& promoted_child_out,
+                              size_t incoming);
 
     // True if `key` strictly exceeds the largest key in this leaf.
     bool keyGreaterThanLast(std::string_view key) const;
@@ -148,6 +184,16 @@ private:
 
     Slot*       slots()       { return reinterpret_cast<Slot*>(buf_ + kSlotsStart); }
     const Slot* slots() const { return reinterpret_cast<const Slot*>(buf_ + kSlotsStart); }
+
+    template <typename Trace>
+    std::pair<uint16_t, bool> search(std::string_view search_key,
+                                     Trace& trace) const;
+
+    // Slot index at which to split so that either side can take `incoming`.
+    uint16_t splitPoint(size_t incoming) const;
+
+    // Slot + suffix bytes used by slots [from, to).
+    size_t bytesInRange(uint16_t from, uint16_t to) const;
 
     // Compact payloads to the back of the buffer to reclaim fragmentation.
     void compact();

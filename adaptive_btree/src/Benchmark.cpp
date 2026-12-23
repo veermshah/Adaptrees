@@ -115,6 +115,36 @@ Result benchRangeScan(const std::string& tree_name, const char* dataset_name,
     return r;
 }
 
+// Row callbacks for the zero-copy scan.  Both read the value and key length.
+struct SumRows {
+    uint64_t acc = 0;
+    void operator()(std::string_view prefix, std::string_view suffix, uint64_t v) {
+        acc += v + prefix.size() + suffix.size();
+    }
+    void operator()(const std::string& key, uint64_t v) { acc += v + key.size(); }
+};
+
+template <typename Tree>
+Result benchRangeScanView(const std::string& tree_name, const char* dataset_name,
+                          const std::vector<std::string>& keys,
+                          const std::vector<uint32_t>& probe,
+                          size_t range_count,
+                          const Tree& tree) {
+    SumRows rows;
+    auto t0 = clk::now();
+    for (uint32_t idx : probe) tree.scan(keys[idx], range_count, rows);
+    auto t1 = clk::now();
+    g_sink = rows.acc;
+    double s = secondsBetween(t0, t1);
+    Result r;
+    r.tree = tree_name; r.op = "RangeScanView"; r.dataset = dataset_name;
+    r.num_keys = keys.size();
+    r.ops_per_second = (s > 0) ? probe.size() / s : 0.0;
+    r.tree_height = tree.height();
+    r.checksum = rows.acc;
+    return r;
+}
+
 } // namespace
 
 int runBenchmarks(const BenchConfig& cfg) {
@@ -143,7 +173,7 @@ int runBenchmarks(const BenchConfig& cfg) {
         for (auto& p : rprobe) p = dist(rng);
 
         // -------- AdaptiveBTree --------
-        Result a_ins, a_get, a_scan;
+        Result a_ins, a_get, a_scan, a_view;
         if (cfg.run_adaptive) {
             AdaptiveBTree at;
             a_ins = benchInsert("AdaptiveBTree", dname, keys, at);
@@ -153,10 +183,13 @@ int runBenchmarks(const BenchConfig& cfg) {
             a_scan = benchRangeScan("AdaptiveBTree", dname, keys, rprobe,
                                     cfg.range_count, at);
             printRow(a_scan);
+            a_view = benchRangeScanView("AdaptiveBTree", dname, keys, rprobe,
+                                        cfg.range_count, at);
+            printRow(a_view);
         }
 
         // -------- BaselineBTree --------
-        Result b_ins, b_get, b_scan;
+        Result b_ins, b_get, b_scan, b_view;
         if (cfg.run_baseline) {
             BaselineBTree bt;
             b_ins = benchInsert("BaselineBTree", dname, keys, bt);
@@ -166,12 +199,16 @@ int runBenchmarks(const BenchConfig& cfg) {
             b_scan = benchRangeScan("BaselineBTree", dname, keys, rprobe,
                                     cfg.range_count, bt);
             printRow(b_scan);
+            b_view = benchRangeScanView("BaselineBTree", dname, keys, rprobe,
+                                        cfg.range_count, bt);
+            printRow(b_view);
         }
 
         if (cfg.run_adaptive && cfg.run_baseline) {
             all_pairs.push_back({a_ins,  b_ins});
             all_pairs.push_back({a_get,  b_get});
             all_pairs.push_back({a_scan, b_scan});
+            all_pairs.push_back({a_view, b_view});
         }
     }
 

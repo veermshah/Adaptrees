@@ -43,6 +43,27 @@ bool BaselineBTree::pointLookup(const std::string& key, uint64_t& value) const {
     return true;
 }
 
+BaselineBTree::TraceCounts BaselineBTree::traceLookup(const std::string& key) const {
+    TraceCounts c;
+    auto less = [&c](const std::string& a, const std::string& b) {
+        ++c.string_compares;
+        return a < b;
+    };
+    const Node* n = root_.get();
+    ++c.nodes;
+    while (!n->is_leaf) {
+        auto it = std::upper_bound(n->keys.begin(), n->keys.end(), key, less);
+        n = n->children[static_cast<size_t>(it - n->keys.begin())].get();
+        ++c.nodes;
+    }
+    auto it = std::lower_bound(n->keys.begin(), n->keys.end(), key, less);
+    if (it != n->keys.end()) {
+        ++c.string_compares; // the final equality check
+        c.found = (*it == key);
+    }
+    return c;
+}
+
 std::vector<std::pair<std::string, uint64_t>>
 BaselineBTree::rangeScan(const std::string& start_key, size_t count) const {
     std::vector<std::pair<std::string, uint64_t>> out;

@@ -132,6 +132,22 @@ bool AdaptiveBTree::pointLookup(const std::string& key, uint64_t& value) const {
     return true;
 }
 
+std::vector<AdaptiveBTree::TraceStep>
+AdaptiveBTree::traceLookup(const std::string& key) const {
+    std::vector<TraceStep> steps;
+    uint32_t cur = root_;
+    for (;;) {
+        const SlottedPage& p = page(cur);
+        TraceStep step{cur, {}};
+        auto lb = p.lowerBound(key, step.search);
+        steps.push_back(std::move(step));
+        if (p.isLeaf()) return steps;
+        if (lb.second)          cur = p.child(lb.first);
+        else if (lb.first == 0) cur = p.leftmostChild();
+        else                    cur = p.child(static_cast<uint16_t>(lb.first - 1));
+    }
+}
+
 std::vector<std::pair<std::string, uint64_t>>
 AdaptiveBTree::rangeScan(const std::string& start_key, size_t count) const {
     std::vector<std::pair<std::string, uint64_t>> out;
@@ -152,6 +168,11 @@ AdaptiveBTree::rangeScan(const std::string& start_key, size_t count) const {
 }
 
 void AdaptiveBTree::insert(const std::string& key, uint64_t value) {
+    if (key.size() > kMaxKeySize) {
+        // Checked before anything changes, so the tree stays intact.
+        throw std::length_error("AdaptiveBTree: key longer than kMaxKeySize");
+    }
+
     // ---- Tail-insert fast path ----------------------------------------------
     // Only fires when:
     //   * we have a remembered last-inserted leaf
@@ -211,8 +232,36 @@ void AdaptiveBTree::insert(const std::string& key, uint64_t value) {
         return;
     }
 
+    // Leaf is full, and the key does not share its prefix.  Shortening the
+    // prefix would give every suffix those bytes back, which even half a page
+    // may not have room for.  Such a key sorts before or after everything in
+    // the leaf, so it can simply start a page of its own.
+    if (!leaf.sharesPrefix(key) && !leaf.halfFitsAfterRelax(key)) {
+        uint32_t right_id = newPage();
+        const bool below = key < leaf.fullKey(0);
+        std::string sep;
+        if (below) {
+            sep = shortestSeparator(key, leaf.fullKey(0));
+            page(right_id) = leaf;               // keeps the sibling pointer
+            leaf.initLeaf(leaf.level());
+        } else {
+            sep = shortestSeparator(
+                leaf.fullKey(static_cast<uint16_t>(leaf.numSlots() - 1)), key);
+            page(right_id).initLeaf(leaf.level());
+            page(right_id).setNextLeaf(leaf.nextLeaf());
+        }
+        leaf.setNextLeaf(right_id);
+        last_inserted_leaf_ = below ? leaf_id : right_id;
+        page(last_inserted_leaf_).insertLeaf(key, value);
+        last_inserted_key_ = key;
+        have_last_ = true;
+        num_keys_++;
+        insertIntoParent(path, path_slot, path_len, sep, leaf_id, right_id);
+        return;
+    }
+
     // Leaf is full -> split.
-    auto split_pair = splitLeafPage(leaf_id);
+    auto split_pair = splitLeafPage(leaf_id, kSlotSize + key.size());
     const std::string& sep = split_pair.first;
     uint32_t right_id      = split_pair.second;
     page(leaf_id).setNextLeaf(right_id); // patch sibling pointer
@@ -237,8 +286,7 @@ void AdaptiveBTree::insert(const std::string& key, uint64_t value) {
     }
     bool ok = target->insertLeaf(key, value, &updated);
     if (!ok) {
-        // Extremely large key relative to free space; should not happen for
-        // our datasets, but if it does we throw rather than silently corrupt.
+        // Unreachable while kMaxKeySize holds; throw rather than corrupt.
         throw std::runtime_error("AdaptiveBTree: insert failed after split");
     }
     if (!updated) num_keys_++;
@@ -255,11 +303,22 @@ void AdaptiveBTree::insert(const std::string& key, uint64_t value) {
 // Split helpers
 // ---------------------------------------------------------------------------
 
-std::pair<std::string, uint32_t> AdaptiveBTree::splitLeafPage(uint32_t leaf_id) {
+std::pair<std::string, uint32_t> AdaptiveBTree::splitLeafPage(uint32_t leaf_id,
+                                                             size_t incoming) {
     uint32_t right_id = newPage();
     page(right_id).initLeaf(page(leaf_id).level());
-    std::string sep = page(leaf_id).splitLeaf(page(right_id));
+    std::string sep = page(leaf_id).splitLeaf(page(right_id), incoming);
     return {std::move(sep), right_id};
+}
+
+void AdaptiveBTree::growRoot(uint32_t left, const std::string& sep,
+                             uint32_t right) {
+    uint32_t new_root = newPage();
+    page(new_root).initInternal(static_cast<uint8_t>(page(left).level() + 1));
+    page(new_root).setLeftmostChild(left);
+    bool ok = page(new_root).insertInternal(sep, right);
+    (void)ok; assert(ok);
+    root_ = new_root;
 }
 
 void AdaptiveBTree::insertIntoParent(
@@ -275,13 +334,7 @@ void AdaptiveBTree::insertIntoParent(
 
     // If the split happened at the root, grow a new root.
     if (path_len == 0) {
-        uint32_t new_root = newPage();
-        page(new_root).initInternal(static_cast<uint8_t>(page(left).level() + 1));
-        page(new_root).setLeftmostChild(left);
-        page(new_root).setPrefix(""); // start with empty prefix
-        bool ok = page(new_root).insertInternal(sep, right);
-        (void)ok; assert(ok);
-        root_ = new_root;
+        growRoot(left, sep, right);
         return;
     }
 
@@ -310,8 +363,25 @@ void AdaptiveBTree::insertIntoParent(
         // Parent full -> split internal.
         uint32_t new_right = newPage();
         page(new_right).initInternal(parent.level());
+
+        if (!parent.sharesPrefix(sep) && !parent.halfFitsAfterRelax(sep)) {
+            // Same case as in insert(): `sep` sorts outside this whole node.
+            // Promote it as is and leave `left` and `right` on either side.
+            if (sep < parent.fullKey(0)) {
+                page(new_right) = parent;
+                parent.initInternal(parent.level());
+                parent.setLeftmostChild(left);
+            }
+            page(new_right).setLeftmostChild(right);
+            left  = parent_id;
+            right = new_right;
+            if (level == 0) growRoot(left, sep, right);
+            continue;
+        }
+
         uint32_t promoted_child = kInvalid;
-        std::string promoted = parent.splitInternal(page(new_right), promoted_child);
+        std::string promoted = parent.splitInternal(
+            page(new_right), promoted_child, kSlotSize + sep.size());
 
         // Decide where the new (sep, right) belongs.
         SlottedPage& left_after  = page(parent_id);
@@ -341,14 +411,7 @@ void AdaptiveBTree::insertIntoParent(
         right = new_right;
 
         if (level == 0) {
-            // Need a new root.
-            uint32_t new_root = newPage();
-            page(new_root).initInternal(static_cast<uint8_t>(page(left).level() + 1));
-            page(new_root).setLeftmostChild(left);
-            page(new_root).setPrefix("");
-            bool ok2 = page(new_root).insertInternal(sep, right);
-            (void)ok2; assert(ok2);
-            root_ = new_root;
+            growRoot(left, sep, right);
             return;
         }
     }

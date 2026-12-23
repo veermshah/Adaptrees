@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -22,6 +23,37 @@ public:
     bool pointLookup(const std::string& key, uint64_t& value) const;
     std::vector<std::pair<std::string, uint64_t>>
     rangeScan(const std::string& start_key, size_t count) const;
+
+    // Calls visit(key, value) for each row without copying the key.
+    template <typename Visitor>
+    size_t scan(const std::string& start_key, size_t count, Visitor&& visit) const {
+        size_t seen = 0;
+        const Node* leaf = findLeaf(start_key);
+        size_t i = static_cast<size_t>(
+            std::lower_bound(leaf->keys.begin(), leaf->keys.end(), start_key) -
+            leaf->keys.begin());
+        while (leaf && seen < count) {
+            for (; i < leaf->keys.size() && seen < count; ++i, ++seen) {
+                visit(leaf->keys[i], leaf->values[i]);
+            }
+            leaf = leaf->next;
+            i = 0;
+        }
+        return seen;
+    }
+
+    // Runs a lookup and counts its work: every comparison reads key text.
+    struct TraceCounts {
+        size_t nodes = 0;
+        size_t string_compares = 0;
+        bool   found = false;
+    };
+    TraceCounts traceLookup(const std::string& key) const;
+
+    // All keys of the leaf that would hold `key`.
+    std::vector<std::string> leafKeys(const std::string& key) const {
+        return findLeaf(key)->keys;
+    }
 
     size_t height() const;
     size_t size() const { return num_keys_; }
