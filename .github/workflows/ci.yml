@@ -8,3 +8,14 @@ jobs:
       - run: cmake -S adaptive_btree -B build -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build -j
       - run: ctest --test-dir build --output-on-failure
+      - run: ./build/adaptive_btree --num-keys 20000
+      - run: ./build/adaptive_btree --num-keys 20000 --explain
+  sanitizers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: >
+          cmake -S adaptive_btree -B build -DCMAKE_BUILD_TYPE=Debug
+          -DCMAKE_CXX_FLAGS="-O1 -fsanitize=address,undefined -fno-sanitize-recover=all"
+      - run: cmake --build build -j
+      - run: ctest --test-dir build --output-on-failure

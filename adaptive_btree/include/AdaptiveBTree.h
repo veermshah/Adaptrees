@@ -32,6 +32,8 @@ public:
     AdaptiveBTree();
 
     // Inserts (key, value).  If the key exists, the value is overwritten.
+    // Throws std::length_error, leaving the tree unchanged, if the key is
+    // longer than kMaxKeySize.
     void insert(const std::string& key, uint64_t value);
 
     // Looks up `key`; on success returns true and writes the value.
@@ -41,6 +43,39 @@ public:
     // that is >= `start_key`, in ascending key order.
     std::vector<std::pair<std::string, uint64_t>>
     rangeScan(const std::string& start_key, size_t count) const;
+
+    // Like rangeScan, but calls visit(prefix, suffix, value) for each row
+    // instead of building a std::string.  The full key is prefix + suffix;
+    // both views point into the page and are valid until the next insert.
+    // Returns the number of rows visited.
+    template <typename Visitor>
+    size_t scan(const std::string& start_key, size_t count, Visitor&& visit) const {
+        size_t   seen = 0;
+        uint32_t leaf_id = descendForLookup(start_key);
+        uint16_t pos = page(leaf_id).lowerBound(start_key).first;
+        while (leaf_id != kInvalid && seen < count) {
+            const SlottedPage& leaf = page(leaf_id);
+            const std::string_view prefix = leaf.prefix();
+            for (uint16_t i = pos; i < leaf.numSlots() && seen < count; ++i, ++seen) {
+                visit(prefix, leaf.suffix(i), leaf.value(i));
+            }
+            leaf_id = leaf.nextLeaf();
+            pos = 0;
+        }
+        return seen;
+    }
+
+    // The pages a lookup visits, root first, with what each search did.
+    struct TraceStep {
+        uint32_t    page_id;
+        SearchTrace search;
+    };
+    std::vector<TraceStep> traceLookup(const std::string& key) const;
+
+    // Read-only page access, for inspection.
+    uint32_t rootId()    const { return root_; }
+    size_t   pageCount() const { return pages_.size(); }
+    const SlottedPage& pageAt(uint32_t id) const { return *pages_.at(id); }
 
     size_t height() const;
     size_t size() const { return num_keys_; }
@@ -78,7 +113,11 @@ private:
                           uint32_t right_child);
 
     // Leaf split helper: split `leaf_id`, return (separator, new_right_id).
-    std::pair<std::string, uint32_t> splitLeafPage(uint32_t leaf_id);
+    std::pair<std::string, uint32_t> splitLeafPage(uint32_t leaf_id,
+                                                   size_t incoming);
+
+    // Replace the root with a new one over `left` and `right`.
+    void growRoot(uint32_t left, const std::string& sep, uint32_t right);
 
     std::vector<std::unique_ptr<SlottedPage>> pages_;
     uint32_t root_;

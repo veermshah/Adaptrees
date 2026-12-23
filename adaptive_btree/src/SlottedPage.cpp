@@ -14,6 +14,7 @@ uint32_t makeHead(std::string_view s) {
     // of heads matches the lexicographic order of (zero-padded) suffixes.
     uint32_t h = 0;
     size_t n = std::min<size_t>(4, s.size());
+    if (n == 0) return 0; // shifting a uint32_t by 32 is undefined
     for (size_t i = 0; i < n; ++i) {
         h = (h << 8) | static_cast<uint8_t>(s[i]);
     }
@@ -156,8 +157,50 @@ void SlottedPage::rebuildHints() {
     }
 }
 
+namespace {
+
+// Search is written once and compiled twice: with NoTrace every hook is an
+// empty inline call, so the normal path pays nothing for the traced one.
+struct NoTrace {
+    void prefixMiss() {}
+    void window(uint32_t, uint32_t) {}
+    void probe(uint32_t, int, bool, size_t) {}
+};
+
+struct RecordTrace {
+    SearchTrace& t;
+    void prefixMiss() { t.prefix_miss = true; }
+    void window(uint32_t lo, uint32_t hi) {
+        t.window_lo = static_cast<uint16_t>(lo);
+        t.window_hi = static_cast<uint16_t>(hi);
+    }
+    void probe(uint32_t slot, int cmp, bool read_suffix, size_t bytes) {
+        t.probes.push_back({static_cast<uint16_t>(slot), cmp, read_suffix,
+                            static_cast<uint16_t>(bytes)});
+    }
+};
+
+} // namespace
+
 std::pair<uint16_t, bool>
 SlottedPage::lowerBound(std::string_view search_key) const {
+    NoTrace trace;
+    return search(search_key, trace);
+}
+
+std::pair<uint16_t, bool>
+SlottedPage::lowerBound(std::string_view search_key, SearchTrace& out) const {
+    out = SearchTrace{};
+    RecordTrace trace{out};
+    auto r = search(search_key, trace);
+    out.pos = r.first;
+    out.exact = r.second;
+    return r;
+}
+
+template <typename Trace>
+std::pair<uint16_t, bool>
+SlottedPage::search(std::string_view search_key, Trace& trace) const {
     const auto& h = header();
     if (h.num_slots == 0) return {0, false};
 
@@ -169,9 +212,11 @@ SlottedPage::lowerBound(std::string_view search_key) const {
         size_t cp = std::min(p.size(), search_key.size());
         int cmp = std::memcmp(search_key.data(), p.data(), cp);
         if (cmp < 0 || (cmp == 0 && search_key.size() < p.size())) {
+            trace.prefixMiss();
             return {0, false};
         }
         if (cmp > 0) {
+            trace.prefixMiss();
             return {h.num_slots, false};
         }
         // cmp == 0 and search_key.size() >= p.size(): drop the prefix.
@@ -217,12 +262,16 @@ SlottedPage::lowerBound(std::string_view search_key) const {
         if (hi <= lo) { lo = 0; hi = h.num_slots; } // safety fallback
     }
 
+    trace.window(lo, hi);
+
     const Slot* sl = slots();
     bool exact = false;
     while (lo < hi) {
         uint32_t mid = lo + (hi - lo) / 2;
         // Compare by head first, then by full suffix bytes.
         int cmp;
+        bool read_suffix = false;
+        size_t bytes = 0;
         if (sl[mid].head < target_head) cmp = -1;
         else if (sl[mid].head > target_head) cmp = 1;
         else {
@@ -233,7 +282,10 @@ SlottedPage::lowerBound(std::string_view search_key) const {
                 if (sx.size() < search_key.size()) cmp = -1;
                 else if (sx.size() > search_key.size()) cmp = 1;
             }
+            read_suffix = true;
+            bytes = n;
         }
+        trace.probe(mid, cmp, read_suffix, bytes);
         if (cmp < 0) lo = mid + 1;
         else hi = mid;
     }
@@ -355,7 +407,7 @@ void SlottedPage::recomputePrefixAndCompact() {
     payloads.reserve(h.num_slots);
     for (uint16_t i = 0; i < h.num_slots; ++i) {
         keys.push_back(fullKey(i));
-        payloads.push_back(slots()[i].payload);
+        payloads.push_back(value(i));
     }
 
     // New prefix = LCP of first and last key (sorted), capped at kMaxPrefix.
@@ -413,7 +465,7 @@ bool SlottedPage::relaxPrefixTo(std::string_view new_prefix) {
         auto sx = suffix(i);
         k.append(sx.data(), sx.size());
         keys.push_back(std::move(k));
-        payloads.push_back(slots()[i].payload);
+        payloads.push_back(value(i));
     }
 
     // Pre-flight size check: slots + suffixes must fit.  This must run
@@ -454,14 +506,61 @@ bool SlottedPage::relaxPrefixTo(std::string_view new_prefix) {
     return true;
 }
 
-std::string SlottedPage::splitLeaf(SlottedPage& right) {
+size_t SlottedPage::bytesInRange(uint16_t from, uint16_t to) const {
+    size_t bytes = 0;
+    for (uint16_t i = from; i < to; ++i) bytes += kSlotSize + slots()[i].len;
+    return bytes;
+}
+
+bool SlottedPage::sharesPrefix(std::string_view key) const {
+    auto p = prefix();
+    return key.size() >= p.size() &&
+           std::memcmp(key.data(), p.data(), p.size()) == 0;
+}
+
+uint16_t SlottedPage::splitPoint(size_t incoming) const {
+    const uint16_t n = header().num_slots;
+    const uint16_t mid = static_cast<uint16_t>(n / 2);
+    const size_t   total = bytesInRange(0, n);
+    const size_t   left  = bytesInRange(0, mid);
+
+    // Halving by count is right for keys of similar length.
+    if (std::max(left, total - left) + incoming <= kPageCapacity) return mid;
+
+    // Key lengths are skewed: halve by bytes so either side can take the
+    // incoming entry (guaranteed because no entry exceeds a third of a page).
+    uint16_t best = mid;
+    size_t   best_side = kPageSize * 2;
+    size_t   run = 0;
+    for (uint16_t i = 1; i < n; ++i) {
+        run += kSlotSize + slots()[i - 1].len;
+        size_t side = std::max(run, total - run);
+        if (side < best_side) { best_side = side; best = i; }
+    }
+    return best;
+}
+
+bool SlottedPage::halfFitsAfterRelax(std::string_view key) const {
+    const uint16_t n = header().num_slots;
+    if (n < 2) return false;
+    const size_t shared = commonPrefixLen(prefix(), key);
+    const size_t extra  = prefix().size() - shared;   // bytes each suffix regains
+    const uint16_t mid  = splitPoint(kSlotSize + key.size() - shared);
+    // A key outside the prefix range sorts before or after every slot.
+    const bool     below = key < prefix();
+    const uint16_t from  = below ? uint16_t{0} : mid;
+    const uint16_t to    = below ? mid : n;
+    return bytesInRange(from, to) + static_cast<size_t>(to - from) * extra +
+           kSlotSize + key.size() - shared <= kPageCapacity;
+}
+
+std::string SlottedPage::splitLeaf(SlottedPage& right, size_t incoming) {
     assert(isLeaf());
     auto& h = header();
     uint16_t n = h.num_slots;
     assert(n >= 2);
 
-    // Split point: half the slots stay on the left.
-    uint16_t mid = static_cast<uint16_t>(n / 2);
+    uint16_t mid = splitPoint(incoming);
 
     // Materialize the right-half keys and values.
     std::vector<std::string> rkeys;
@@ -515,13 +614,14 @@ std::string SlottedPage::splitLeaf(SlottedPage& right) {
 }
 
 std::string SlottedPage::splitInternal(SlottedPage& right,
-                                       uint32_t& promoted_child_out) {
+                                       uint32_t& promoted_child_out,
+                                       size_t incoming) {
     assert(!isLeaf());
     auto& h = header();
     uint16_t n = h.num_slots;
     assert(n >= 2);
 
-    uint16_t mid = static_cast<uint16_t>(n / 2);
+    uint16_t mid = splitPoint(incoming);
     // Slot[mid]'s key gets promoted; its child becomes the new right node's
     // leftmost child.  Slots [mid+1, n) move to the right node.
 

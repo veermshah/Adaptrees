@@ -7,8 +7,10 @@
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
+#include <map>
 #include <random>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -195,6 +197,128 @@ void test_baseline_basic() {
     std::printf("[ok] baseline basic\n");
 }
 
+// Compares every key, and the full scan, against a std::map.
+void check_matches_map(const AdaptiveBTree& t,
+                       const std::map<std::string, uint64_t>& m) {
+    CHECK(t.size() == m.size());
+    auto rows = t.rangeScan("", m.size() + 10);
+    CHECK(rows.size() == m.size());
+    auto it = m.begin();
+    for (size_t i = 0; i < rows.size(); ++i, ++it) {
+        CHECK(rows[i].first == it->first);
+        CHECK(rows[i].second == it->second);
+    }
+    for (const auto& kv : m) {
+        uint64_t v = 0;
+        CHECK(t.pointLookup(kv.first, v));
+        CHECK(v == kv.second);
+        std::string absent = kv.first + "!";
+        CHECK(t.pointLookup(absent, v) == (m.count(absent) > 0));
+    }
+}
+
+void test_key_outside_a_full_pages_prefix() {
+    // Leaves full of keys with a long shared prefix cannot shorten it to admit
+    // an unrelated key, even after a split.  This used to throw mid-insert.
+    // Families of long-prefix keys arrive in bursts, with strays between them.
+    for (unsigned seed = 0; seed < 30; ++seed) {
+        std::mt19937 rng(seed);
+        std::vector<std::string> stems = {""};
+        for (int i = 0; i < 6; ++i) {
+            std::string s;
+            size_t len = rng() % (seed % 2 ? 300 : 1100);
+            char fill = static_cast<char>('a' + rng() % 26);
+            while (s.size() < len) {
+                s += rng() % 9 ? fill : static_cast<char>('a' + rng() % 26);
+            }
+            stems.push_back(s);
+        }
+        AdaptiveBTree t;
+        std::map<std::string, uint64_t> m;
+        for (size_t i = 0; i < 3000; ++i) {
+            size_t family = rng() % 20 ? (i / 300) % stems.size()
+                                       : rng() % stems.size();
+            std::string k = stems[family];
+            if (rng() % 30 == 0) k.resize(rng() % (k.size() + 1));
+            k += std::to_string(rng() % 100000);
+            t.insert(k, i);
+            m[k] = i;
+        }
+        check_matches_map(t, m);
+    }
+    std::printf("[ok] keys outside a full page's prefix\n");
+}
+
+void test_random_bytes_and_lengths() {
+    // Empty keys, zero bytes, high bytes and every length up to the limit.
+    for (size_t max_len : {size_t{3}, size_t{40}, size_t{300}, kMaxKeySize}) {
+        for (unsigned seed = 0; seed < 5; ++seed) {
+            std::mt19937 rng(seed);
+            int alphabet = seed % 2 ? 256 : 3;
+            AdaptiveBTree t;
+            std::map<std::string, uint64_t> m;
+            for (size_t i = 0; i < 2000; ++i) {
+                std::string k(rng() % (max_len + 1), '\0');
+                for (char& c : k) c = static_cast<char>(rng() % alphabet);
+                t.insert(k, i);
+                m[k] = i;
+            }
+            check_matches_map(t, m);
+        }
+    }
+    std::printf("[ok] random bytes and lengths up to %zu\n", kMaxKeySize);
+}
+
+void test_oversized_key_is_rejected() {
+    AdaptiveBTree t;
+    t.insert("a", 1);
+    t.insert(std::string(kMaxKeySize, 'k'), 2);
+    bool threw = false;
+    try { t.insert(std::string(kMaxKeySize + 1, 'k'), 3); }
+    catch (const std::length_error&) { threw = true; }
+    CHECK(threw);
+    CHECK(t.size() == 2);
+    CHECK(t.rangeScan("", 10).size() == 2);
+    std::printf("[ok] oversized key rejected, tree unchanged\n");
+}
+
+void test_scan_views_and_traces(Dataset d) {
+    auto keys = generateKeys(d, 20000, /*seed=*/5);
+    AdaptiveBTree at;
+    BaselineBTree bt;
+    for (size_t i = 0; i < keys.size(); ++i) {
+        at.insert(keys[i], i + 1);
+        bt.insert(keys[i], i + 1);
+    }
+    for (size_t i = 0; i < keys.size(); i += 97) {
+        // The zero-copy scans return the same rows as rangeScan.
+        auto rows = at.rangeScan(keys[i], 100);
+        size_t a = 0, b = 0;
+        size_t na = at.scan(keys[i], 100,
+            [&](std::string_view p, std::string_view s, uint64_t v) {
+                CHECK(std::string(p) + std::string(s) == rows[a].first);
+                CHECK(v == rows[a].second);
+                ++a;
+            });
+        size_t nb = bt.scan(keys[i], 100, [&](const std::string& k, uint64_t v) {
+            CHECK(k == rows[b].first);
+            CHECK(v == rows[b].second);
+            ++b;
+        });
+        CHECK(na == rows.size() && nb == rows.size());
+
+        // A traced lookup takes the same path and finds the same slot.
+        auto steps = at.traceLookup(keys[i]);
+        CHECK(steps.size() == at.height());
+        const auto& last = steps.back();
+        CHECK(last.search.exact);
+        CHECK(at.pageAt(last.page_id).value(last.search.pos) == i + 1);
+        auto counts = bt.traceLookup(keys[i]);
+        CHECK(counts.found && counts.nodes == bt.height());
+    }
+    std::printf("[ok] %s: zero-copy scans and traced lookups\n", datasetName(d));
+}
+
 } // namespace
 
 int main() {
@@ -208,6 +332,12 @@ int main() {
     test_random_against_baseline(Dataset::Integers,  2000, "Integers");
     test_random_against_baseline(Dataset::URLs,      2000, "URLs");
     test_random_against_baseline(Dataset::Wikipedia, 2000, "Wikipedia");
+    test_key_outside_a_full_pages_prefix();
+    test_random_bytes_and_lengths();
+    test_oversized_key_is_rejected();
+    test_scan_views_and_traces(Dataset::Integers);
+    test_scan_views_and_traces(Dataset::URLs);
+    test_scan_views_and_traces(Dataset::Wikipedia);
     std::printf("\nAll correctness tests passed.\n");
     return 0;
 }

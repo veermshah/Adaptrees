@@ -10,13 +10,14 @@
 static void usage(const char* prog) {
     std::fprintf(stderr,
         "Usage: %s [--num-keys N] [--range-count N] [--lookup-ops N]\n"
-        "          [--seed N] [--no-adaptive] [--no-baseline]\n"
+        "          [--seed N] [--no-adaptive] [--no-baseline] [--explain]\n"
         "Defaults: num-keys=100000, range-count=100, lookup-ops=num-keys, seed=42\n",
         prog);
 }
 
 int main(int argc, char** argv) {
     adb::BenchConfig cfg;
+    bool explain = false;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         auto next = [&](size_t& dst) {
@@ -33,8 +34,9 @@ int main(int argc, char** argv) {
         else if (a == "--seed")        nextU64(cfg.seed);
         else if (a == "--no-adaptive") cfg.run_adaptive = false;
         else if (a == "--no-baseline") cfg.run_baseline = false;
+        else if (a == "--explain")     explain = true;
         else if (a == "-h" || a == "--help") { usage(argv[0]); return 0; }
         else { usage(argv[0]); return 2; }
     }
-    return adb::runBenchmarks(cfg);
+    return explain ? adb::runExplain(cfg) : adb::runBenchmarks(cfg);
 }
