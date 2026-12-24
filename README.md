@@ -15,6 +15,10 @@ tree, and slower on one workload: scans over short integer keys (0.70x).
 WebAssembly. You can cut a page, race both trees, follow a lookup, or paste your
 own keys.
 
+[![Two oak cabinets fill with the same million titles, and the smaller Adaptrees cabinet is full in half the time](docs/film-preview.webp)](https://www.veermshah.com/projects/adaptrees/#film)
+
+[Watch the film with sound](https://www.veermshah.com/projects/adaptrees/#film) (0:45).
+
 Under the hood it is a C++20 B+tree with 4 KB slotted pages, static prefix
 truncation, 4-byte key heads and hint arrays.
 
